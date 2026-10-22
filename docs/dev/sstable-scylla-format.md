@@ -36,6 +36,7 @@ in individual sections
         | large_data_records
         | scrub_time
         | incompatible_features
+        | ingestion_metadata
 
 `sharding_metadata` (tag 1): describes what token sub-ranges are included in this
 sstable. This is used, when loading the sstable, to determine which shard(s)
@@ -100,6 +101,10 @@ Scylla versions that don't know this subcomponent skip it, so a writer may set
 bits only in sstable formats that every reader checks this subcomponent for:
 `mu` and later. Writers of these formats always write this subcomponent, even
 when it has no set bits.
+
+`ingestion_metadata` (tag 16): when the sstable's data was written through memtable flushes,
+by the server's clock: the share of its bytes that came from flushes, and the period over
+which they were flushed.
 
 The [scylla sstable dump-scylla-metadata](https://github.com/scylladb/scylladb/blob/master/docs/operating-scylla/admin-tools/scylla-sstable.rst#dump-scylla-metadata) tool
 can be used to dump the scylla metadata in JSON format.
@@ -256,3 +261,21 @@ The elements_count field carries a type-dependent element count:
 
 The range_tombstones and dead_rows fields are meaningful only for
 partition_size records and are zero for all other record types.
+
+## ingestion_metadata subcomponent
+
+    ingestion_metadata = fraction ingested_from ingested_until
+        fraction = be64        // IEEE 754 double: share of the sstable's bytes that came
+                               // from memtable flushes, between 0 and 1
+        ingested_from = be64   // start of the period the ingested data was flushed in,
+                               // in milliseconds since the epoch, by the server's clock
+        ingested_until = be64  // end of that period, in milliseconds since the epoch
+
+The ingestion metadata records when the sstable's data was written, by the server's
+clock. Write timestamps can't be used, because clients can set them. A memtable flush
+writes a fraction of 1 and the period from when the memtable was created to when it
+was flushed. Data written in other ways, e.g. by repair or streaming, has no ingestion
+time and doesn't count toward the fraction. A compaction writes to each output the
+share of flushed bytes among its inputs, weighted by their sizes, and the period from
+the earliest start to the latest end of theirs, so the period survives compaction.
+It tells how fast the data waiting for compaction was written.
