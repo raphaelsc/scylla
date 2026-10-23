@@ -38,8 +38,8 @@ value set at a broader one:
 Each option supports a fixed set of scopes. Options that describe a table (such as
 ``auto_repair_enabled``) can be set at ``TABLE``, ``KEYSPACE`` and ``CLUSTER`` scope. Options that
 describe the cluster as a whole (such as ``repair_hints_batchlog_flush_discard_unreplayed_hints``)
-can be set at ``CLUSTER`` scope only. No option currently supports the ``DATACENTER``, ``RACK`` or
-``NODE`` scopes.
+can be set at ``CLUSTER`` scope only. Options that tune each node (such as ``compaction_controller``)
+can be set at ``NODE``, ``RACK``, ``DATACENTER`` and ``CLUSTER`` scope.
 
 Each scope stores only the values that were explicitly set there. The *effective* value of an
 option for a table is the value stored at the narrowest scope that has one: the table's own value
@@ -80,7 +80,7 @@ For the cluster as a whole, use ``ALTER CLUSTER``:
 
    ALTER CLUSTER WITH auto_repair_enabled = true;
 
-The statements for the node-oriented scopes exist for options that will support them:
+For the node-oriented scopes, use:
 
 .. code-block:: cql
 
@@ -235,6 +235,13 @@ Available options
        user types each add a level. Accepts ``1`` to ``4294967295``. Default: ``32``.
        Raise the limit only for an existing schema with deeper types, and only to the depth of
        those types. A type nested much deeper can crash a node.
+   * - ``compaction_controller``
+     - text
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - Which controller sets the shares of regular compaction: ``backlog_proportional`` sets
+       them from the compaction backlog, ``rate_matching`` so that compaction keeps up with
+       the work ingestion creates. A node switches as soon as its value changes, so a cluster
+       can move to the other controller one node at a time. Default: ``backlog_proportional``.
 
 .. _cql-cluster-config-yaml-options:
 
