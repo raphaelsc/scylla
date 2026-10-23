@@ -115,6 +115,11 @@ class compaction_group : public compaction::compaction_backlog_source {
     lowres_db_clock::time_point _rates_start = lowres_db_clock::now();
     // Bytes flushed from memtables into this group.
     utils::moving_average_rate<utils::units::bytes, uint64_t, lowres_db_clock> _flushed_bytes{rate_window, _rates_start};
+    // Sum of the squared sizes of the flushed sstables. Divided by _flushed_bytes, it
+    // gives the average flush size weighted by size, which a burst of small flushes
+    // barely moves.
+    struct squared_bytes;
+    utils::moving_average_rate<squared_bytes, double, lowres_db_clock> _flushed_squared_bytes{rate_window, _rates_start};
     friend class table;
 private:
     std::unique_ptr<compaction_group_view> make_compacting_view();
