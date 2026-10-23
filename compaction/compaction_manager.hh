@@ -346,6 +346,10 @@ public:
         return _cfg.maintenance_sched_group;
     }
 
+    // Counts what the running regular compactions compacted since the last call, in their
+    // groups' rates. Returns the bytes counted.
+    uint64_t credit_compaction_progress() noexcept;
+
     size_t available_memory() const noexcept {
         return _cfg.available_memory;
     }
@@ -714,6 +718,9 @@ public:
     seastar::scheduling_group scheduling_group() const noexcept {
         return _scheduling_group;
     }
+    // Counts what the compaction compacted since the last call, in its group's rate.
+    // Returns the bytes counted.
+    uint64_t credit_compaction_progress() noexcept;
 
     const ::compaction::compaction_data& compaction_data() const noexcept {
         return _compaction_data;
