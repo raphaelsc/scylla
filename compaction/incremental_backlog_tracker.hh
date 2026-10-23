@@ -70,8 +70,49 @@ class incremental_backlog_tracker final : public compaction_backlog_tracker::imp
     incremental_compaction_strategy_options _options;
 
     // Whether the sstables changed since _last_result was calculated. Marked mutable, as
-    // the cache is updated on the first backlog() call after a change.
+    // the cache is updated on the first backlog() or rates() call after a change.
     mutable bool _backlog_dirty = true;
+    // A tier with enough runs to compact: the runs its next compaction reads, their average
+    // size, the rate its data was ingested at, from its sstables, and the number of tiers
+    // below it, down to the flush tier.
+    struct pending_tier {
+        size_t runs;
+        double run_size;
+        utils::rate<utils::units::bytes> ingestion;
+        size_t tiers_below;
+    };
+
+    // Scales the target down while reads don't pay much for the runs waiting to be
+    // compacted: the number of sstables an average point read touches, divided by the
+    // threshold, kept between min_read_discount and 1. Reads touching threshold sstables
+    // or more get no discount. No reads at all, as in a bulk load, get the most.
+    static double read_discount(double threshold, double sstables_per_read);
+    // The smallest average run size of the flush tier: bucket_low times the average flush
+    // size, as ICS groups runs into tiers.
+    static double flush_tier_size(double mean_flush_size, const incremental_compaction_strategy_options& options) {
+        return mean_flush_size * options.bucket_low;
+    }
+
+    // The shortest period a tier's data is considered ingested over, so data ingested in a
+    // burst, or over an unknown period, doesn't ask to be compacted at an arbitrary rate.
+    static constexpr std::chrono::minutes min_ingestion_span{10};
+
+    // A tier with more runs than the threshold asks to compact a repayment_refills'th of the
+    // excess every refill, so the excess shrinks steadily. Repaying it all in one refill asks
+    // for too much: a tier of 16 runs at threshold 4 would ask for four times its inflow.
+    // Repaying over more refills lets the excess grow larger before the tier catches up.
+    static constexpr double repayment_refills = 2;
+
+    // The lowest read discount. A tier with r runs asks for
+    // (1 + (r - threshold) / (repayment_refills * threshold)) times the rate data arrives
+    // in it, times the discount, so it stops growing once that product reaches 1. With
+    // this floor, that happens at 2 * threshold runs, whatever the threshold.
+    static constexpr double min_read_discount = repayment_refills / (repayment_refills + 1);
+
+    // Added to the refill period of every tier, so that a tier refilled within a fraction
+    // of a second, e.g. one of tiny runs while tiny sstables are being flushed, asks for no
+    // more than the bytes it holds per refill_tax.
+    static constexpr std::chrono::seconds refill_tax{1};
 
     struct inflight_component {
         int64_t total_bytes = 0;
@@ -89,9 +130,14 @@ class incremental_backlog_tracker final : public compaction_backlog_tracker::imp
         // sstables don't, e.g. with compaction_enforce_min_threshold or once bootstrap ends,
         // so the result is recalculated then too.
         unsigned threshold = 0;
+        // The tiers with enough runs to compact: what the target is made of.
+        size_t eligible_tiers = 0;
+        std::vector<pending_tier> pending_tiers;
+        // The average flush size the tiers were placed by, so rates() uses the same flush tier.
+        double mean_flush_size = 0;
     };
-    // The last calculated backlog contribution of the sstables, recalculated when
-    // _backlog_dirty is set.
+    // The last calculated backlog contribution of the sstables and the tiers they fall
+    // into, recalculated when _backlog_dirty is set.
     mutable backlog_calculation_result _last_result;
 
     // The number of runs a tier needs for ICS to compact it, as of now.
@@ -111,10 +157,10 @@ public:
     incremental_backlog_tracker(incremental_compaction_strategy_options options);
 
     virtual double backlog(const compaction_backlog_source& src, const compaction_backlog_tracker::ongoing_writes& ow, const compaction_backlog_tracker::ongoing_compactions& oc) const override;
-    // FIXME: compute the target from the strategy's model.
-    virtual compaction_rates rates(const compaction_backlog_source& src) const override {
-        return achieved_compaction_rates(src);
-    }
+    // The target is the sum, over the tiers with at least min_threshold runs, of what each
+    // needs so its compaction ends by the time the tier has min_threshold new runs. See the
+    // comment in rates() for how it is computed.
+    virtual compaction_rates rates(const compaction_backlog_source& src) const override;
 
     // The replaced sstables are already reflected in the group's sstable set, so this
     // only invalidates the cached backlog contribution.
