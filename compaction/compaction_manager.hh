@@ -89,9 +89,10 @@ public:
         size_t available_memory = 0;
         utils::updateable_value<float> static_shares = utils::updateable_value<float>(0);
         utils::updateable_value<float> max_shares = utils::updateable_value<float>(0);
-        float normalization_factor = backlog_proportional_compaction_controller::normalization_factor;
+        utils::updateable_value<float> normalization_factor = utils::updateable_value<float>(backlog_proportional_compaction_controller::normalization_factor);
         utils::updateable_value<uint32_t> throughput_mb_per_sec = utils::updateable_value<uint32_t>(0);
         std::chrono::seconds flush_all_tables_before_major = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::days(1));
+        rate_matching_compaction_controller::config rate_matching_controller;
     };
 
 public:
@@ -213,6 +214,10 @@ private:
     serialized_action _update_compaction_static_shares_action;
     utils::observer<float> _compaction_static_shares_observer;
     utils::observer<float> _compaction_max_shares_observer;
+    utils::observer<float> _compaction_normalization_factor_observer;
+    // The normalization factor of the backlog controller: the configured one, or the default
+    // while the configured one is out of range, e.g. from scylla.yaml, which doesn't check it.
+    float normalization_factor() const noexcept;
     uint64_t _validation_errors = 0;
 
     class strategy_control;
@@ -380,6 +385,10 @@ public:
 
     float max_shares() const noexcept {
         return _cfg.max_shares.get();
+    }
+
+    const rate_matching_compaction_controller::config& rate_matching_controller_config() const noexcept {
+        return _cfg.rate_matching_controller;
     }
 
     // Replace the compaction controller with backlog_proportional_compaction_controller or

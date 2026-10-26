@@ -1328,6 +1328,45 @@ SEASTAR_TEST_CASE(test_compaction_controller_switches_by_cluster_config) {
     });
 }
 
+// The tuning options of the compaction controllers are db::config-backed options at every
+// node-oriented scope: an override reaches db::config on every shard, a value out of range is
+// rejected, and removing the override restores the previous value.
+SEASTAR_TEST_CASE(test_compaction_controller_tuning_by_cluster_config) {
+    return do_with_cql_env_thread([] (cql_test_env& e) {
+        auto& mgr = e.cluster_config_manager();
+        const auto node_uuid = e.shared_token_metadata().local().get()->get_topology().my_host_id().uuid();
+        auto& alpha = e.db_config().compaction_rate_matching_controller_alpha;
+        auto& max_step = e.db_config().compaction_rate_matching_controller_max_step;
+        auto& normalization_factor = e.db_config().compaction_normalization_factor;
+        auto on_every_shard = [] (auto& entry, double expected) {
+            for (unsigned shard = 0; shard < this_smp_shard_count(); ++shard) {
+                BOOST_REQUIRE_EQUAL(smp::submit_to(shard, [&] { return double(entry()); }).get(), expected);
+            }
+        };
+
+        e.execute_cql(seastar::format("ALTER NODE {} WITH compaction_rate_matching_controller_alpha = 0.5", node_uuid)).get();
+        e.execute_cql(seastar::format("ALTER NODE {} WITH compaction_rate_matching_controller_max_step = 1.5", node_uuid)).get();
+        e.execute_cql(seastar::format("ALTER NODE {} WITH compaction_normalization_factor = 13", node_uuid)).get();
+        mgr.local().refresh().get();
+        on_every_shard(alpha, 0.5);
+        on_every_shard(max_step, 1.5);
+        on_every_shard(normalization_factor, 13);
+
+        for (auto bad : {"compaction_rate_matching_controller_alpha = 0", "compaction_rate_matching_controller_alpha = 1.5",
+                "compaction_rate_matching_controller_max_step = 1", "compaction_normalization_factor = 1.5"}) {
+            BOOST_REQUIRE_THROW(e.execute_cql(seastar::format("ALTER CLUSTER WITH {}", bad)).get(), exceptions::invalid_request_exception);
+        }
+
+        for (auto name : {"compaction_rate_matching_controller_alpha", "compaction_rate_matching_controller_max_step", "compaction_normalization_factor"}) {
+            e.execute_cql(seastar::format("ALTER NODE {} WITH {} = NULL", node_uuid, name)).get();
+        }
+        mgr.local().refresh().get();
+        on_every_shard(alpha, 0.3);
+        on_every_shard(max_step, 2);
+        on_every_shard(normalization_factor, 30);
+    });
+}
+
 // stop() waits only for its own callback: it resolves at once when no invocation of it is
 // in flight, also while the pass is awaiting another callback.
 SEASTAR_TEST_CASE(test_registration_stop_does_not_wait_for_other_callbacks) {

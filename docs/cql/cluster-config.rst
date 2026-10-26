@@ -274,3 +274,23 @@ node's own value on every node it applies to:
        the work ingestion creates. A node switches as soon as its value changes, so a cluster
        can move to the other controller one node at a time. Without a stored value, each node
        uses its ``scylla.yaml`` value (default ``backlog_proportional``).
+   * - ``compaction_rate_matching_controller_alpha``
+     - float
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - At every update, the rate-matching compaction controller scales the shares of regular
+       compaction by (target rate / achieved rate)^alpha. Lower values move the shares more
+       gradually. Range: greater than 0, at most 1. Without a stored value, each node uses its
+       ``scylla.yaml`` value (default ``0.3``).
+   * - ``compaction_rate_matching_controller_max_step``
+     - float
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - The most the rate-matching compaction controller can change the shares of regular
+       compaction by in one update, as a factor, either way. Range: greater than 1. Without a
+       stored value, each node uses its ``scylla.yaml`` value (default ``2``).
+   * - ``compaction_normalization_factor``
+     - float
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - The normalized backlog (backlog divided by the shard's memory) at which the
+       ``backlog_proportional`` compaction controller reaches the maximum shares. Lower values
+       make compaction more aggressive, favoring reads over writes. Range: greater than 1.5.
+       Without a stored value, each node uses its ``scylla.yaml`` value (default ``30``).

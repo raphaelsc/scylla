@@ -1063,7 +1063,7 @@ inline std::unique_ptr<compaction_controller> make_compaction_controller(const c
 std::unique_ptr<rate_matching_compaction_controller> compaction_manager::make_rate_matching_compaction_controller(rate_matching_compaction_controller::dry_run dry_run) {
     // Updated every minute: often enough to follow compactions completing, rarely enough
     // for the rates, averaged over minutes, to respond to the shares.
-    return std::make_unique<rate_matching_compaction_controller>(compaction_sg(), static_shares(), max_shares(), 1min,
+    return std::make_unique<rate_matching_compaction_controller>(_cfg.rate_matching_controller, compaction_sg(), static_shares(), max_shares(), 1min,
             [this] {
                 auto credited = credit_compaction_progress();
                 auto rates = _backlog_manager.rates();
@@ -1112,8 +1112,14 @@ void compaction_manager::stop_compaction_controller(std::unique_ptr<compaction_c
     });
 }
 
+float compaction_manager::normalization_factor() const noexcept {
+    auto normalization_factor = _cfg.normalization_factor();
+    return backlog_proportional_compaction_controller::valid_normalization_factor(normalization_factor)
+            ? normalization_factor : float(backlog_proportional_compaction_controller::normalization_factor);
+}
+
 std::unique_ptr<compaction_controller> compaction_manager::make_backlog_proportional_compaction_controller() {
-    return make_compaction_controller(compaction_sg(), static_shares(), _cfg.max_shares.get(), _cfg.normalization_factor, [this] () -> float {
+    return make_compaction_controller(compaction_sg(), static_shares(), _cfg.max_shares.get(), normalization_factor(), [this] () -> float {
         _last_backlog = backlog();
         auto b = _last_backlog / available_memory();
         // This means we are using an unimplemented strategy
@@ -1121,7 +1127,7 @@ std::unique_ptr<compaction_controller> compaction_manager::make_backlog_proporti
             // returning the normalization factor means that we'll return the maximum
             // output in the _control_points. We can get rid of this when we implement
             // all strategies.
-            return _cfg.normalization_factor;
+            return normalization_factor();
         }
         return b;
     });
@@ -1380,8 +1386,20 @@ compaction_manager::compaction_manager(config cfg, abort_source& as, tasks::task
             _shadow_compaction_controller->set_max_shares(max_shares);
         }
     }))
+    , _compaction_normalization_factor_observer(_cfg.normalization_factor.observe([this] (const float& normalization_factor) {
+        if (!backlog_proportional_compaction_controller::valid_normalization_factor(normalization_factor)) {
+            cmlog.error("Ignoring the compaction normalization factor of {}: it must be greater than 1.5", normalization_factor);
+            return;
+        }
+        cmlog.info("Updating the compaction normalization factor to {}", normalization_factor);
+        if (auto* controller = dynamic_cast<backlog_proportional_compaction_controller*>(_compaction_controller.get())) {
+            controller->set_normalization_factor(normalization_factor);
+        }
+    }))
     , _strategy_control(std::make_unique<strategy_control>(*this))
 {
+    _cfg.rate_matching_controller.validate();
+    backlog_proportional_compaction_controller::validate_normalization_factor(_cfg.normalization_factor());
     tm.register_module(_task_manager_module->get_name(), _task_manager_module);
     register_metrics();
 }
@@ -1396,6 +1414,7 @@ compaction_manager::compaction_manager(tasks::task_manager& tm, scheduling_group
     , _update_compaction_static_shares_action([] { return make_ready_future<>(); })
     , _compaction_static_shares_observer(_cfg.static_shares.observe(_update_compaction_static_shares_action.make_observer()))
     , _compaction_max_shares_observer(_cfg.max_shares.observe([] (const float& max_shares) {}))
+    , _compaction_normalization_factor_observer(_cfg.normalization_factor.observe([] (const float&) {}))
     , _strategy_control(std::make_unique<strategy_control>(*this))
 {
     tm.register_module(_task_manager_module->get_name(), _task_manager_module);

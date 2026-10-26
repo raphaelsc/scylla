@@ -63,6 +63,9 @@ constexpr bool is_single_domain(scope_set scopes) {
 // Declared here so that the automatic scrub period option may take their address.
 config_value parse_auto_scrub_period_seconds(std::string_view value);
 config_value parse_compaction_controller(std::string_view value);
+config_value parse_compaction_rate_matching_controller_alpha(std::string_view value);
+config_value parse_compaction_rate_matching_controller_max_step(std::string_view value);
+config_value parse_compaction_normalization_factor(std::string_view value);
 
 // The tablet repair scheduler reads auto_repair_enabled and auto_repair_threshold_in_seconds on demand.
 // When no scope stores an override it falls back to the deprecated yaml options
@@ -121,6 +124,39 @@ constexpr std::array registry_options = {
         .default_value = std::string_view("backlog_proportional"),
         .custom_parser = parse_compaction_controller,
         .custom_expected_description = "'backlog_proportional' or 'rate_matching'",
+        .kind = option_kind::db_config,
+    },
+    // Migrated from the db::config options of the same name, which tune the compaction
+    // controllers of each node. The windows of the rate-matching controller stay in db::config
+    // only: they are fixed when a compaction group is created.
+    option{
+        .name = "compaction_rate_matching_controller_alpha",
+        .description = "At every update, the rate-matching compaction controller scales the shares of regular compaction by "
+                "(target rate / achieved rate)^alpha. Lower values move the shares more gradually",
+        .scopes = node_oriented_scopes,
+        .default_value = 0.3,
+        .custom_parser = parse_compaction_rate_matching_controller_alpha,
+        .custom_expected_description = "a number greater than 0 and at most 1",
+        .kind = option_kind::db_config,
+    },
+    option{
+        .name = "compaction_rate_matching_controller_max_step",
+        .description = "The most the rate-matching compaction controller can change the shares of regular compaction by in one update, "
+                "as a factor, either way",
+        .scopes = node_oriented_scopes,
+        .default_value = 2.0,
+        .custom_parser = parse_compaction_rate_matching_controller_max_step,
+        .custom_expected_description = "a number greater than 1",
+        .kind = option_kind::db_config,
+    },
+    option{
+        .name = "compaction_normalization_factor",
+        .description = "The normalized backlog (backlog divided by the shard's memory) at which the backlog_proportional compaction "
+                "controller reaches the maximum shares. Lower values make compaction more aggressive, favoring reads over writes",
+        .scopes = node_oriented_scopes,
+        .default_value = 30.0,
+        .custom_parser = parse_compaction_normalization_factor,
+        .custom_expected_description = "a number greater than 1.5",
         .kind = option_kind::db_config,
     },
     option{
@@ -279,6 +315,31 @@ config_value parse_compaction_controller(std::string_view value) {
         throw marshal_exception("expected 'backlog_proportional' or 'rate_matching'");
     }
     return value;
+}
+
+config_value parse_compaction_rate_matching_controller_alpha(std::string_view value) {
+    auto parsed = parse_floating_point(value);
+    if (!(parsed > 0 && parsed <= 1)) {
+        throw marshal_exception("expected a number greater than 0 and at most 1");
+    }
+    return parsed;
+}
+
+config_value parse_compaction_rate_matching_controller_max_step(std::string_view value) {
+    auto parsed = parse_floating_point(value);
+    if (!(std::isfinite(parsed) && parsed > 1)) {
+        throw marshal_exception("expected a number greater than 1");
+    }
+    return parsed;
+}
+
+// 1.5 is the input of the backlog controller's control point before the last one.
+config_value parse_compaction_normalization_factor(std::string_view value) {
+    auto parsed = parse_floating_point(value);
+    if (!(std::isfinite(parsed) && parsed > 1.5)) {
+        throw marshal_exception("expected a number greater than 1.5");
+    }
+    return parsed;
 }
 
 static std::optional<seastar::sstring> validate_with_custom_parser(const option& opt, std::string_view value) {

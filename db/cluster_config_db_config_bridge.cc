@@ -182,6 +182,9 @@ cluster_config_db_config_bridge::cluster_config_db_config_bridge(sharded<cluster
 
     bind_entry(cfg.tablets_per_shard_goal);
     bind_entry(cfg.compaction_controller);
+    bind_entry(cfg.compaction_rate_matching_controller_alpha);
+    bind_entry(cfg.compaction_rate_matching_controller_max_step);
+    bind_entry(cfg.compaction_normalization_factor);
 
     // Every db_config option needs a binding above, or an accepted ALTER would do nothing.
     for (const auto& opt : cluster_config_registry::options()) {
