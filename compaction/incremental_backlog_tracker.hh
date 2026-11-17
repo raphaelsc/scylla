@@ -82,6 +82,11 @@ class incremental_backlog_tracker final : public compaction_backlog_tracker::imp
         size_t tiers_below;
     };
 
+    // How urgent compaction is, for the log: the runs the eligible tiers hold divided by
+    // the runs they would hold at the threshold, times the read discount. 1 when every
+    // eligible tier has just reached the threshold and reads pay for it, more the further
+    // past the threshold the tiers are, and 1 when no tier is eligible.
+    double urgency_factor(double threshold, double read_discount) const;
     // Scales the target down while reads don't pay much for the runs waiting to be
     // compacted: the number of sstables an average point read touches, divided by the
     // threshold, kept between min_read_discount and 1. Reads touching threshold sstables
@@ -130,8 +135,14 @@ class incremental_backlog_tracker final : public compaction_backlog_tracker::imp
         // sstables don't, e.g. with compaction_enforce_min_threshold or once bootstrap ends,
         // so the result is recalculated then too.
         unsigned threshold = 0;
-        // The tiers with enough runs to compact: what the target is made of.
+        // The runs eligible for compaction and the tiers they fall into, for the log.
+        size_t runs = 0;
+        size_t tiers = 0;
+        size_t max_runs_in_tier = 0;
+        // The tiers with enough runs to compact and the runs their next compactions read:
+        // what the target is made of.
         size_t eligible_tiers = 0;
+        size_t eligible_runs = 0;
         std::vector<pending_tier> pending_tiers;
         // The average flush size the tiers were placed by, so rates() uses the same flush tier.
         double mean_flush_size = 0;
