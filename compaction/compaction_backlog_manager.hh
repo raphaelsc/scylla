@@ -79,6 +79,9 @@ public:
     virtual lw_shared_ptr<const sstables::sstable_set> sstables_for_backlog() const = 0;
     // What the group measures, for the compaction controller.
     virtual compaction_group_stats stats() const = 0;
+    // Whether regular compaction waits for a tier to hold min_threshold runs, rather than
+    // compacting as few as two.
+    virtual bool compaction_enforce_min_threshold() const noexcept = 0;
 };
 
 // Compaction rates of a compaction group, which the compaction controller compares

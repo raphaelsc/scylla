@@ -282,6 +282,12 @@ public:
     virtual compaction_group_stats stats() const override {
         return {};
     }
+
+    // Keeps the subset's backlog at the schema's min_threshold. The strategies compacting
+    // a subset with ICS choose the threshold of each subset themselves.
+    virtual bool compaction_enforce_min_threshold() const noexcept override {
+        return true;
+    }
 };
 
 // The backlog for TWCS is just the sum of the individual backlogs in each time window. Each window

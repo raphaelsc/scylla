@@ -42,6 +42,12 @@ public:
 
     static void validate(const std::map<sstring, sstring>& options, std::map<sstring, sstring>& unchecked_options);
 
+    // The number of runs a tier needs for regular compaction to compact it: min_threshold
+    // if it's enforced, otherwise as few as two.
+    static unsigned effective_min_threshold(unsigned min_threshold, bool enforce_min_threshold) noexcept {
+        return enforce_min_threshold ? min_threshold : std::min(min_threshold, 2u);
+    }
+
     friend class incremental_compaction_strategy;
 };
 
