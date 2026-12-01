@@ -1940,6 +1940,7 @@ table::do_add_sstable_and_update_cache(compaction_group& cg, sstables::shared_ss
         } else {
             add_maintenance_sstable(cg, sst);
         }
+        cg.maybe_store_rates_from(*sst);
         update_stats_for_new_sstable(sst);
         _large_data_guardrail->register_sstable(sst);
         if (trigger_compaction) {
@@ -2386,8 +2387,8 @@ table::try_flush_memtable_to_sstable(compaction_group& cg, lw_shared_ptr<memtabl
         co_await _compaction_manager.maybe_wait_for_sstable_count_reduction(cg.view_for_unrepaired_data());
     }
 
-    // The group's rates before this flush, so they survive a restart, or a move of the
-    // sstables to another node.
+    // The group's rates before this flush, if known, so they survive a restart, or a move
+    // of the sstables to another node.
     auto rates = cg.make_rates_metadata();
     auto consumer = _compaction_strategy.make_interposer_consumer(metadata, [this, old, permit, &newtabs, estimated_partitions, &cg, &rates] (mutation_reader reader) mutable -> future<> {
       std::exception_ptr ex;
@@ -5086,28 +5087,69 @@ void compaction_group::on_memtable_flushed(const std::vector<sstables::shared_ss
     }
 }
 
+template <typename Unit>
+static utils::rate<Unit> stored_rate(const sstables::rates_metadata& rates, sstables::rates_metadata_type type) {
+    return rates.get<Unit>(type).value_or(utils::rate<Unit>());
+}
+
+void compaction_group::maybe_store_rates_from(const sstables::sstable& sst) {
+    auto rates = sst.get_rates_metadata();
+    if (!rates || (_stored_rates && rates->timestamp <= _stored_rates->timestamp)) {
+        return;
+    }
+    // Rates taken before anything was flushed or compacted, e.g. right after a restart, tell nothing.
+    using enum sstables::rates_metadata_type;
+    if (stored_rate<utils::units::bytes>(*rates, FlushedBytes).amount() == 0
+            && stored_rate<utils::units::bytes>(*rates, CompletedInputBytes).amount() == 0) {
+        return;
+    }
+    _stored_rates = *rates;
+}
+
 compaction::rate_stats compaction_group::rates() const {
     // Read at the same time, the rates cover the same interval.
     auto now = seastar::lowres_clock::now();
     auto flushed_bytes = _flushed_bytes.rate(now);
     auto flushed_squared_bytes = _flushed_squared_bytes.rate(now);
+    auto completed_input_bytes = _completed_input_bytes.rate(now);
+    auto completed_output_bytes = _completed_output_bytes.rate(now);
+    // Until the group's own rates cover their whole window, the stored ones stand in for them.
+    if (_stored_rates) {
+        using enum sstables::rates_metadata_type;
+        std::tie(flushed_bytes, flushed_squared_bytes) = measured_or_stored(
+                std::pair(flushed_bytes, flushed_squared_bytes), _flushed_bytes.window(),
+                std::pair(stored_rate<utils::units::bytes>(*_stored_rates, FlushedBytes), stored_rate<squared_bytes>(*_stored_rates, FlushedSquaredBytes)));
+        std::tie(completed_input_bytes, completed_output_bytes) = measured_or_stored(
+                std::pair(completed_input_bytes, completed_output_bytes), _completed_input_bytes.window(),
+                std::pair(stored_rate<utils::units::bytes>(*_stored_rates, CompletedInputBytes), stored_rate<utils::units::bytes>(*_stored_rates, CompletedOutputBytes)));
+    }
     return {
         .flushed_bytes = flushed_bytes,
         .mean_flush_size = flushed_bytes.amount() > 0 ? flushed_squared_bytes.per(flushed_bytes) : 0,
         .compacted_bytes = _compacted_bytes.rate(now),
         .compacted_bytes_long = _compacted_bytes_long.rate(now),
-        .completed_input_bytes = _completed_input_bytes.rate(now),
-        .completed_output_bytes = _completed_output_bytes.rate(now),
+        .completed_input_bytes = completed_input_bytes,
+        .completed_output_bytes = completed_output_bytes,
     };
 }
 
-sstables::rates_metadata compaction_group::make_rates_metadata() const {
+std::optional<sstables::rates_metadata> compaction_group::make_rates_metadata() const {
     // Read at the same time, the rates sharing a window cover the same interval.
     auto now = seastar::lowres_clock::now();
+    auto flushed_bytes = _flushed_bytes.rate(now);
+    auto completed_input_bytes = _completed_input_bytes.rate(now);
+    // Rates measured over part of their window aren't stored. They would be newer than the
+    // ones stored in the group's other sstables, so they would replace those in the group
+    // loading the sstable, and in the outputs of a compaction of it, though they tell less.
+    // Nor is a pair stored alone, whose window is full before the other's: the newest rates
+    // are found by sstable, so the other pair would be lost.
+    if (flushed_bytes.interval() < _flushed_bytes.window() || completed_input_bytes.interval() < _completed_input_bytes.window()) {
+        return std::nullopt;
+    }
     sstables::rates_metadata m{.timestamp = db_clock::now().time_since_epoch() / 1ms};
-    m.set(sstables::rates_metadata_type::FlushedBytes, _flushed_bytes.rate(now));
+    m.set(sstables::rates_metadata_type::FlushedBytes, flushed_bytes);
     m.set(sstables::rates_metadata_type::FlushedSquaredBytes, _flushed_squared_bytes.rate(now));
-    m.set(sstables::rates_metadata_type::CompletedInputBytes, _completed_input_bytes.rate(now));
+    m.set(sstables::rates_metadata_type::CompletedInputBytes, completed_input_bytes);
     m.set(sstables::rates_metadata_type::CompletedOutputBytes, _completed_output_bytes.rate(now));
     return m;
 }
