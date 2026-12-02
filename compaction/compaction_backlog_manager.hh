@@ -45,9 +45,17 @@ struct rate_stats {
     utils::rate<utils::units::bytes> completed_output_bytes;
 };
 
+// The reads and writes of a table, for the compaction controller. Shared by the table's
+// compaction groups, and covering the same period as compacted_bytes.
+struct table_operation_stats {
+    utils::rate<utils::units::reads> reads;
+    utils::rate<utils::units::writes> writes;
+};
+
 // What a compaction group measures for the compaction controller.
 struct compaction_group_stats {
     rate_stats rates;
+    table_operation_stats table_operations;
     // The used part of the disk's capacity, between 0 and 1, or -1 if unknown.
     float disk_utilization = -1;
 };

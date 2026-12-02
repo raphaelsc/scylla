@@ -19,6 +19,8 @@ namespace utils {
 /// Tags naming what a rate counts.
 namespace units {
 struct bytes;
+struct reads;
+struct writes;
 }
 
 /// An amount counted over an interval of time, e.g. the bytes flushed over the
