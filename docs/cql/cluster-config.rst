@@ -242,6 +242,13 @@ Available options
        them from the compaction backlog, ``rate_matching`` so that compaction keeps up with
        the work ingestion creates. A node switches as soon as its value changes, so a cluster
        can move to the other controller one node at a time. Default: ``backlog_proportional``.
+   * - ``compaction_rate_matching_controller_shadow_mode``
+     - boolean
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - For testing the ``rate_matching`` compaction controller only. While the
+       ``backlog_proportional`` controller sets the shares of regular compaction, also run the
+       ``rate_matching`` one, without setting them, and log the shares it would set and what led
+       to them. Default: ``false``.
 
 .. _cql-cluster-config-yaml-options:
 
