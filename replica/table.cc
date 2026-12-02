@@ -5133,6 +5133,7 @@ compaction::compaction_group_stats compaction_group::stats() const {
             .completed_input_bytes = completed_input_bytes,
             .completed_output_bytes = completed_output_bytes,
         },
+        .disk_utilization = _t.get_compaction_manager().disk_utilization(),
     };
 }
 
