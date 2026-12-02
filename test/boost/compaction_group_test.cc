@@ -24,6 +24,7 @@
 
 #include "schema/schema.hh"
 #include "schema/schema_builder.hh"
+#include "partition_slice_builder.hh"
 
 #include "sstables/sstables.hh"
 #include "sstables/compress.hh"
@@ -660,4 +661,64 @@ SEASTAR_TEST_CASE(moving_average_takes_over_from_stored_rates_test) {
         }
     }
     return make_ready_future<>();
+}
+
+// Single-row reads served from sstables are accounted to the compaction group owning
+// their key, with the sstables they actually read after bloom filters. Reads of more
+// than one row aren't.
+SEASTAR_TEST_CASE(compaction_group_point_read_amplification_test) {
+    return test_env::do_with_async([] (test_env& env) {
+        // Without the row cache, every read goes to the sstables.
+        auto s = schema_builder(make_rates_test_schema("compaction_group_point_read_amplification"))
+                .set_caching_options(caching_options::get_disabled_caching_options())
+                .build();
+        auto t = env.make_table_for_tests(s);
+        auto close_table = deferred_stop(t);
+        t->start();
+        t->disable_auto_compaction().get();
+
+        // Key a is in three sstables, key b only in the first. The other two contain only a,
+        // so their key range doesn't cover b, and bloom filters have no say in it. Key c is
+        // in no sstable: it comes after a and b, beyond the key range of every sstable.
+        auto keys = tests::generate_partition_keys(3, s);
+        const auto& a = keys[0];
+        const auto& b = keys[1];
+        const auto& c = keys[2];
+        t->apply(make_partition(s, a, 10));
+        t->apply(make_partition(s, b, 10));
+        t->flush().get();
+        for (int i = 0; i < 2; ++i) {
+            t->apply(make_partition(s, a, 10));
+            t->flush().get();
+        }
+        BOOST_REQUIRE_EQUAL(t->sstables_count(), 3);
+
+        auto read = [&] (const dht::decorated_key& key, const query::partition_slice& slice) {
+            auto pr = dht::partition_range::make_singular(key);
+            auto reader = t->make_mutation_reader(s, env.make_reader_permit(), pr, slice);
+            auto close_reader = deferred_close(reader);
+            read_mutation_from_mutation_reader(reader).get();
+        };
+        auto one_row = partition_slice_builder(*s)
+                .with_range(query::clustering_range::make_singular(clustering_key::from_exploded(*s, {int32_type->decompose(0)})))
+                .build();
+        for (int i = 0; i < 10; ++i) {
+            read(a, one_row);
+            read(b, one_row);
+            read(c, one_row);
+            // Reads of the whole partition, of many rows, aren't counted.
+            read(a, s->full_slice());
+        }
+
+        auto stats = t.as_compaction_backlog_source().stats();
+        auto read_amplification = stats.read_amplification;
+        // The reads of c aren't counted: like reads whose key bloom filters reject, they
+        // read no sstable.
+        BOOST_REQUIRE_EQUAL(read_amplification.single_row_reads.amount(), 20);
+        // Each single-row read of a reads its three sstables, each of b one.
+        BOOST_REQUIRE_EQUAL(read_amplification.single_row_sstables_read.amount(), 40);
+        BOOST_REQUIRE_EQUAL(read_amplification.mean_sstables_read(), 2.0);
+        // Over the same interval as the other rates of the group.
+        BOOST_REQUIRE(read_amplification.single_row_reads.interval() == stats.rates.flushed_bytes.interval());
+    });
 }

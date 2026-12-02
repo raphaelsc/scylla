@@ -16,7 +16,8 @@
 
 namespace utils {
 
-/// Tags naming what a rate counts.
+/// Tags naming what a rate counts. Higher-level modules define their own, e.g.
+/// sstables::units::point_reads.
 namespace units {
 struct bytes;
 struct reads;

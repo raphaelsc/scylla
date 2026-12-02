@@ -134,9 +134,15 @@ sstable_set::sstable_set(std::unique_ptr<sstable_set_impl> impl)
         : _impl(std::move(impl))
 {}
 
+sstable_set::sstable_set(sstable_set&& set, weak_ptr<read_amplification_tracker> read_amplification)
+        : _impl(std::move(set._impl))
+        , _read_amplification(std::move(read_amplification))
+{}
+
 sstable_set::sstable_set(const sstable_set& x)
         : enable_lw_shared_from_this<sstable_set>()
         , _impl(x._impl->clone())
+        , _read_amplification(x._read_amplification)
 {}
 
 sstable_set::sstable_set(sstable_set&&) noexcept = default;
@@ -922,12 +928,22 @@ sstable_set_impl::all_sstable_runs() const {
     return all_runs;
 }
 
+// Whether the read selects a single row: the partition of a schema without clustering
+// columns, or a single full clustering key.
+static bool is_single_row_read(const schema& s, const partition_key& key, const query::partition_slice& slice) {
+    if (s.clustering_key_size() == 0) {
+        return true;
+    }
+    const auto& ranges = slice.row_ranges(s, key);
+    return ranges.size() == 1 && query::is_single_row(s, ranges.front());
+}
+
 mutation_reader
 sstable_set_impl::create_single_key_sstable_reader(
         replica::column_family* cf,
         schema_ptr schema,
         reader_permit permit,
-        utils::estimated_histogram& sstable_histogram,
+        const read_stats& sstable_read_stats,
         const dht::partition_range& pr,
         const query::partition_slice& slice,
         tracing::trace_state_ptr trace_state,
@@ -941,6 +957,9 @@ sstable_set_impl::create_single_key_sstable_reader(
     auto selected_sstables = filter_sstable_for_reader(select(pr), *schema, pos, hash, predicate);
     auto num_sstables = selected_sstables.size();
     if (!num_sstables) {
+        // Not counted in the read amplification: like a read served from the cache, a read
+        // whose key no sstable holds, e.g. as bloom filters reject it, says nothing about
+        // compaction.
         return make_empty_mutation_reader(schema, permit);
     }
     auto readers = filter_sstable_for_reader_by_ck(std::move(selected_sstables), *cf, schema, slice)
@@ -963,7 +982,20 @@ sstable_set_impl::create_single_key_sstable_reader(
     if (num_readers != num_sstables) {
         readers.push_back(make_mutation_reader_from_mutations(schema, permit, mutation(schema, *pos.key()), slice, fwd));
     }
-    sstable_histogram.add(num_readers);
+    sstable_read_stats.sstables_per_read.add(num_readers);
+    // Only single-row reads count in the read amplification: one that reads many sstables
+    // is a waste of work, as it merges the versions of a single row, which compaction would
+    // have merged once. A read of many rows can read many sstables without wasting any of
+    // it, e.g. when its rows are interleaved across them, as in time series.
+    //
+    // FIXME: measure the waste itself, for every read: the row versions the combined reader
+    // merges per row it emits. A row read from many sstables counts once per sstable, while
+    // rows interleaved across sstables count once each, so reads of many rows could count
+    // too. It needs the merging reader (mutation_reader_merger) to count the fragments it
+    // merges and emits, and to report them to the read amplification when the read ends.
+    if (sstable_read_stats.read_amplification && is_single_row_read(*schema, *pos.key(), slice)) {
+        sstable_read_stats.read_amplification->add(num_readers);
+    }
     return make_combined_reader(schema, std::move(permit), std::move(readers), fwd, fwd_mr);
 }
 
@@ -972,7 +1004,7 @@ time_series_sstable_set::create_single_key_sstable_reader(
         replica::column_family* cf,
         schema_ptr schema,
         reader_permit permit,
-        utils::estimated_histogram& sstable_histogram,
+        const read_stats& sstable_read_stats,
         const dht::partition_range& pr,
         const query::partition_slice& slice,
         tracing::trace_state_ptr trace_state,
@@ -1000,7 +1032,7 @@ time_series_sstable_set::create_single_key_sstable_reader(
     })) {
         // Some of the conditions were not satisfied so we use the standard query path.
         return sstable_set_impl::create_single_key_sstable_reader(
-                cf, std::move(schema), std::move(permit), sstable_histogram,
+                cf, std::move(schema), std::move(permit), sstable_read_stats,
                 pr, slice, std::move(trace_state), fwd_sm, fwd_mr, predicate, integrity);
     }
 
@@ -1228,7 +1260,7 @@ compound_sstable_set::create_single_key_sstable_reader(
         replica::column_family* cf,
         schema_ptr schema,
         reader_permit permit,
-        utils::estimated_histogram& sstable_histogram,
+        const read_stats& sstable_read_stats,
         const dht::partition_range& pr,
         const query::partition_slice& slice,
         tracing::trace_state_ptr trace_state,
@@ -1246,12 +1278,12 @@ compound_sstable_set::create_single_key_sstable_reader(
     // optimize for common case where only 1 set is populated, avoiding the expensive combined reader
     if (non_empty_set_count == 1) {
         const auto& non_empty_set = *std::begin(sets);
-        return non_empty_set->create_single_key_sstable_reader(cf, std::move(schema), std::move(permit), sstable_histogram, pr, slice, trace_state, fwd, fwd_mr, predicate, integrity);
+        return non_empty_set->create_single_key_sstable_reader(cf, std::move(schema), std::move(permit), sstable_read_stats, pr, slice, trace_state, fwd, fwd_mr, predicate, integrity);
     }
 
     auto readers = std::ranges::subrange(sets.begin(), it)
         | std::views::transform([&] (const lw_shared_ptr<sstable_set>& non_empty_set) {
-            return non_empty_set->create_single_key_sstable_reader(cf, schema, permit, sstable_histogram, pr, slice, trace_state, fwd, fwd_mr, predicate, integrity);
+            return non_empty_set->create_single_key_sstable_reader(cf, schema, permit, sstable_read_stats, pr, slice, trace_state, fwd, fwd_mr, predicate, integrity);
           })
         | std::ranges::to<std::vector<mutation_reader>>();
     return make_combined_reader(std::move(schema), std::move(permit), std::move(readers), fwd, fwd_mr);
@@ -1262,7 +1294,7 @@ sstable_set::create_single_key_sstable_reader(
         replica::column_family* cf,
         schema_ptr schema,
         reader_permit permit,
-        utils::estimated_histogram& sstable_histogram,
+        const read_stats& sstable_read_stats,
         const dht::partition_range& pr,
         const query::partition_slice& slice,
         tracing::trace_state_ptr trace_state,
@@ -1271,8 +1303,13 @@ sstable_set::create_single_key_sstable_reader(
         const sstable_predicate& predicate,
         sstables::integrity_check integrity) const {
     SCYLLA_ASSERT(pr.is_singular() && pr.start()->value().has_key());
+    if (_read_amplification) {
+        return _impl->create_single_key_sstable_reader(cf, std::move(schema), std::move(permit),
+                read_stats{sstable_read_stats.sstables_per_read, _read_amplification.get()},
+                pr, slice, std::move(trace_state), fwd, fwd_mr, predicate, integrity);
+    }
     return _impl->create_single_key_sstable_reader(cf, std::move(schema),
-            std::move(permit), sstable_histogram, pr, slice, std::move(trace_state), fwd, fwd_mr, predicate, integrity);
+            std::move(permit), sstable_read_stats, pr, slice, std::move(trace_state), fwd, fwd_mr, predicate, integrity);
 }
 
 class auto_closed_sstable_reader final : public mutation_reader::impl {

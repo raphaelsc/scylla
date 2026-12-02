@@ -15,6 +15,10 @@
 #include "utils/file_size_stats.hh"
 #include "shared_sstable.hh"
 #include "dht/ring_position.hh"
+#include "utils/moving_average_rate.hh"
+#include "db_clock.hh"
+#include <seastar/core/lowres_clock.hh>
+#include <seastar/core/weak_ptr.hh>
 #include <seastar/core/shared_ptr.hh>
 #include <type_traits>
 #include <vector>
@@ -85,6 +89,39 @@ using sstable_predicate = noncopyable_function<bool(const sstable&)>;
 // Default predicate includes everything
 const sstable_predicate& default_sstable_predicate();
 
+// Read amplification of single-row reads, averaged over a window: how many reads there
+// were and how many sstables they read, after bloom filters.
+class read_amplification_tracker : public weakly_referencable<read_amplification_tracker> {
+    utils::moving_average_rate<sstables::units::point_reads, uint64_t, seastar::lowres_clock> _single_row_reads;
+    utils::moving_average_rate<sstables::units::sstable_reads, uint64_t, seastar::lowres_clock> _single_row_sstables_read;
+public:
+    read_amplification_tracker(seastar::lowres_clock::duration window, seastar::lowres_clock::time_point start)
+        : _single_row_reads(window, start)
+        , _single_row_sstables_read(window, start) {
+    }
+
+    void add(size_t sstables_read, seastar::lowres_clock::time_point now = seastar::lowres_clock::now()) noexcept {
+        _single_row_reads.add(1, now);
+        _single_row_sstables_read.add(sstables_read, now);
+    }
+
+    utils::rate<sstables::units::point_reads> single_row_reads(seastar::lowres_clock::time_point now = seastar::lowres_clock::now()) const noexcept {
+        return _single_row_reads.rate(now);
+    }
+
+    utils::rate<sstables::units::sstable_reads> single_row_sstables_read(seastar::lowres_clock::time_point now = seastar::lowres_clock::now()) const noexcept {
+        return _single_row_sstables_read.rate(now);
+    }
+};
+
+// Where a single-partition read reports how many sstables it read: to the histogram
+// always, and to the read amplification if it reads a single row.
+struct read_stats {
+    utils::estimated_histogram& sstables_per_read;
+    // Of the set the read is served from, filled in by sstable_set when it has one.
+    read_amplification_tracker* read_amplification = nullptr;
+};
+
 class sstable_set_impl {
 protected:
     utils::file_size_stats _file_size_stats;
@@ -125,7 +162,7 @@ public:
         replica::column_family*,
         schema_ptr,
         reader_permit,
-        utils::estimated_histogram&,
+        const read_stats&,
         const dht::partition_range&,
         const query::partition_slice&,
         tracing::trace_state_ptr,
@@ -137,9 +174,16 @@ public:
 
 class sstable_set : public enable_lw_shared_from_this<sstable_set> {
     std::unique_ptr<sstable_set_impl> _impl;
+    // Where the single-row reads served from this set report how many of its
+    // sstables they read, e.g. the tracker of the compaction group the set belongs to.
+    // Copies of the set report to the same one. Owned by the group: a copy of the set
+    // can outlive it, and then its reads aren't recorded.
+    weak_ptr<read_amplification_tracker> _read_amplification;
 public:
     ~sstable_set();
     sstable_set(std::unique_ptr<sstable_set_impl> impl);
+    // `set`, whose single-partition reads report to `read_amplification`.
+    sstable_set(sstable_set&& set, weak_ptr<read_amplification_tracker> read_amplification);
     sstable_set(const sstable_set&);
     sstable_set(sstable_set&&) noexcept;
     sstable_set& operator=(const sstable_set&);
@@ -224,7 +268,7 @@ public:
         replica::column_family*,
         schema_ptr,
         reader_permit,
-        utils::estimated_histogram&,
+        const read_stats&,
         const dht::partition_range&, // must be singular and contain a key
         const query::partition_slice&,
         tracing::trace_state_ptr,

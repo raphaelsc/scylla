@@ -137,6 +137,13 @@ class compaction_group : public compaction::compaction_backlog_source {
     // The data regular compactions read and wrote, as each ends.
     utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _completed_input_bytes{completed_window, _rates_start};
     utils::moving_average_rate<utils::units::bytes, uint64_t, seastar::lowres_clock> _completed_output_bytes{completed_window, _rates_start};
+    // Single-row reads served from this group's sstables, and the sstables they read.
+    // Kept over the same short window as the compacted rate, so reads starting or stopping,
+    // e.g. when a bulk load ends or begins, show within a few minutes. The group's main
+    // sstable set records the reads, so no read has to look up the group. The sets hold
+    // a weak pointer to it, as a copy of a set can outlive the group. Mutable, as the sets
+    // are made by a const member and record into it.
+    mutable sstables::read_amplification_tracker _point_read_amplification{achieved_window, _rates_start};
     // The newest rates stored in the sstables loaded or streamed into the group. Until the
     // group's own rates cover their whole window, e.g. after a restart or a tablet migration,
     // they stand in for them.

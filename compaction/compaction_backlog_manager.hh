@@ -12,8 +12,10 @@
 #include <limits>
 #include <memory>
 #include "sstables/shared_sstable.hh"
+#include "sstables/types_fwd.hh"
 #include "mutation/timestamp.hh"
 #include "schema/schema_fwd.hh"
+#include "utils/log.hh"
 #include "utils/rate.hh"
 
 namespace sstables {
@@ -45,6 +47,23 @@ struct rate_stats {
     utils::rate<utils::units::bytes> completed_output_bytes;
 };
 
+// How many sstables the single-row reads of a compaction group read, for the
+// compaction controller. Covers the same period as compacted_bytes. Only single-row
+// reads count: a single-row read that reads many sstables is a waste of work, which
+// compaction would save, as the row's versions are merged into one. A read of many
+// rows can read many sstables without wasting any of it, e.g. when its rows are
+// interleaved across them, as in time series.
+struct read_amplification_stats {
+    utils::rate<sstables::units::point_reads> single_row_reads;
+    // The sstables the single-row reads actually read, after bloom filters.
+    utils::rate<sstables::units::sstable_reads> single_row_sstables_read;
+
+    // Average number of sstables a single-row read read, or 0 if there were no reads.
+    double mean_sstables_read() const {
+        return single_row_sstables_read.per(single_row_reads);
+    }
+};
+
 // The reads and writes of a table, for the compaction controller. Shared by the table's
 // compaction groups, and covering the same period as compacted_bytes.
 struct table_operation_stats {
@@ -55,6 +74,7 @@ struct table_operation_stats {
 // What a compaction group measures for the compaction controller.
 struct compaction_group_stats {
     rate_stats rates;
+    read_amplification_stats read_amplification;
     table_operation_stats table_operations;
     // The used part of the disk's capacity, between 0 and 1, or -1 if unknown.
     float disk_utilization = -1;
