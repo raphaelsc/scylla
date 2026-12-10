@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from cassandra.protocol import ConfigurationException, InvalidRequest, SyntaxException  # type: ignore # pylint: disable=no-name-in-module
 
+from test import TOP_SRC_DIR
 from test.cluster.util import reconnect_driver, wait_for_config_map_value, wait_for_config_map_value_on_hosts, \
     CLUSTER_CONFIGS_QUERY, KEYSPACE_CONFIGS_QUERY, TABLE_CONFIGS_QUERY
 from test.pylib.scylla_cluster_manager import ScyllaClusterManager
@@ -763,6 +764,17 @@ async def test_initial_cluster_config_file_on_the_command_line(manager: ScyllaCl
     cql, _ = await manager.get_ready_cql([first])
     rows = await cql.run_async(CLUSTER_CONFIGS_QUERY)
     assert dict(rows[0].configs) == {"tablets_per_shard_goal": "250"}
+
+
+@pytest.mark.asyncio
+async def test_shipped_initial_cluster_config(manager: ScyllaClusterManager) -> None:
+    """conf/initial.cql, which the installed scylla.yaml names as the initial cluster config, is valid
+    and creates a new cluster with the rate-matching compaction controller."""
+    server = await manager.server_add(config={"initial_cluster_config_file": str(TOP_SRC_DIR / "conf" / "initial.cql")})
+    await manager.driver_connect()
+    cql, _ = await manager.get_ready_cql([server])
+    rows = await cql.run_async(CLUSTER_CONFIGS_QUERY)
+    assert dict(rows[0].configs) == {"compaction_controller": "rate_matching"}
 
 
 @pytest.mark.asyncio

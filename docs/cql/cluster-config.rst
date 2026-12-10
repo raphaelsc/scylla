@@ -208,6 +208,11 @@ and name the file on every node, in ``scylla.yaml`` or on the command line:
 
    scylla --initial-cluster-config-file /etc/scylla/initial.cql
 
+The ``scylla.yaml`` installed with ScyllaDB already names ``/etc/scylla/initial.cql``, which is
+installed with it and holds the configuration ScyllaDB creates a new cluster with.
+Edit the file before creating the cluster to change its initial configuration. An upgrade keeps
+a ``scylla.yaml`` that was edited, so an existing cluster keeps its configuration.
+
 The file accepts ``ALTER CLUSTER``, ``ALTER DATACENTER`` and ``ALTER RACK`` statements that set a
 value. ``ALTER NODE``, ``= NULL``, any other statement, and setting the same option twice at the
 same scope are rejected.
@@ -323,7 +328,8 @@ Available options
      - Which controller sets the shares of regular compaction: ``backlog_proportional`` sets
        them from the compaction backlog, ``rate_matching`` so that compaction keeps up with
        the work ingestion creates. Every node switches as soon as the value changes.
-       Default: ``backlog_proportional``.
+       Default: ``backlog_proportional``. A new cluster created with the installed
+       ``initial.cql`` starts with ``rate_matching``, see :ref:`cql-cluster-config-initial`.
    * - ``compaction_rate_matching_controller_shadow_mode``
      - boolean
      - ``CLUSTER``
