@@ -521,7 +521,8 @@ async def stored_config_state(cql) -> dict:
 # cluster still propagates to the purely-inheriting table.
 @pytest.mark.asyncio
 async def test_describe_schema_internals_round_trips_stored_config(manager: ScyllaClusterManager) -> None:
-    server = await manager.server_add()
+    # Without the initial cluster config, so that the stored cluster config is only what the test sets.
+    server = await manager.server_add(config={"initial_cluster_config_file": ""})
     await manager.driver_connect()
     cql, hosts = await manager.get_ready_cql([server])
 

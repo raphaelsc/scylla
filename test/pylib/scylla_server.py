@@ -223,6 +223,10 @@ def get_current_version_description(path: str) -> ScyllaVersionDescription:
     version = _prebuilt_scylla_version(path)
     if version is not None and version < (2026, 4):
         config['experimental_features'] = list(EXPERIMENTAL_FEATURES_IN_ALL_VERSIONS)
+    if version is None:
+        # Create a new cluster like an installed node does, with the shipped initial cluster config.
+        # Not for a prebuilt release, which may lack the option or ship another file.
+        config['initial_cluster_config_file'] = str(pathlib.Path(TOP_SRC_DIR) / 'conf' / 'initial.cql')
     return ScyllaVersionDescription(
         path=path,
         config=config,

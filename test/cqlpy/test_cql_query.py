@@ -84,13 +84,21 @@ def test_create_table_with_id_statement(cql, test_keyspace, scylla_only):
 
 
 # The cluster-scope config overrides (ALTER CLUSTER) are global state of the
-# shared test server, so tests that set them must remove them when done.
+# shared test server, so tests that set them must remove them when done. The tests
+# compare the whole cluster config, so the compaction_controller a new cluster is
+# created with (conf/initial.cql) is set aside meanwhile, and restored after.
 @contextmanager
 def cluster_config_cleanup(cql):
+    initial = (fetch_configs(cql, cluster_configs_query) or [None])[0] or {}
+    compaction_controller = initial.get('compaction_controller')
+    if compaction_controller is not None:
+        cql.execute("ALTER CLUSTER WITH compaction_controller = null")
     try:
         yield
     finally:
         cql.execute("ALTER CLUSTER WITH auto_repair_enabled = null")
+        if compaction_controller is not None:
+            cql.execute(f"ALTER CLUSTER WITH compaction_controller = '{compaction_controller}'")
 
 
 # The key of the single row in system_schema.scylla_clusters
